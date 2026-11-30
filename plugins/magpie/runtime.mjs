@@ -191,17 +191,18 @@ export function createRuntime(context,{sourceVault='',connectObsidian=false,dock
     signal?.throwIfAborted();
     // web --addr 仅设置管理页；模型网关需独立地址。
     portable=await preparePortableRuntime(executable,credentials,{signal,onPhase:track});
-    try{
-     knowledge=await prepareKnowledgeVault({data:portable.data,sourceVault,signal,onPhase:()=>track('prepare-data')});
-     knowledgeRoot=knowledge.root;
-     await deployObsidianPlugin(knowledge.root);
-    }catch(error){if(error.name==='AbortError')throw error;throw Object.assign(serviceError('DATA_MIGRATION_FAILED'),{cause:error})}
-    // A missing or busy Obsidian never prevents the model gateway from starting.
-    // Register without opening a window; the user opens the new vault explicitly.
-    if(connectObsidian)try{knowledge.obsidian=await registerObsidianVault(knowledge.root)}catch(error){knowledge.obsidian={registered:false,reason:error.message}}
     // 共享时绑全网卡：MAGPIE_ADDR 一旦钉住回环，Magpie 自己不会放开绑定，局域网
     // 共享开关就不生效（internal/gateway/lan.go 的 pinnedHost / LANURLs）。
     const prefs=await readMagpiePrefs(portable.data);
+    const obsidianEnabled=prefs.obsidianEnabled!==false;
+    try{
+     knowledge=await prepareKnowledgeVault({data:portable.data,sourceVault,signal,onPhase:()=>track('prepare-data')});
+     knowledgeRoot=obsidianEnabled?knowledge.root:'';
+     if(obsidianEnabled)await deployObsidianPlugin(knowledge.root);
+    }catch(error){if(error.name==='AbortError')throw error;throw Object.assign(serviceError('DATA_MIGRATION_FAILED'),{cause:error})}
+    // A missing or busy Obsidian never prevents the model gateway from starting.
+    // Register without opening a window; the user opens the new vault explicitly.
+    if(connectObsidian&&obsidianEnabled)try{knowledge.obsidian=await registerObsidianVault(knowledge.root)}catch(error){knowledge.obsidian={registered:false,reason:error.message}}
     // #30：不论是否共享都走同一套固定候选——共享只改绑定范围，不改端口值。
     const listening=await gatewayPortFor({configured:gatewayPort,prefs,port,upstreamPort});
     listeningPort=listening.port;
@@ -244,7 +245,7 @@ export function createRuntime(context,{sourceVault='',connectObsidian=false,dock
      });
     }catch(error){throw spawnFailure(error)}
     signal?.throwIfAborted();
-    bridge=await startObsidianBridge({data:portable.data,upstreamPort,key});
+    if(obsidianEnabled)bridge=await startObsidianBridge({data:portable.data,upstreamPort,key});
     signal?.throwIfAborted();
    }catch(error){
     if(bridge)try{await bridge.stop()}catch{}

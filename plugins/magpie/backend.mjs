@@ -3,6 +3,7 @@ import path from 'node:path';
 import {defaultSourceVault,vaultPaths,importRecord} from './knowledge-vault.mjs';
 import {readKnowledgeHint,dismissKnowledgeHint} from './knowledge-hint.mjs';
 import {detectObsidian,openObsidianVault,registerObsidianVault} from './obsidian.mjs';
+import {readMagpiePrefs} from './network.mjs';
 import {fileURLToPath} from 'node:url';
 import {createPlugin} from './sdk.mjs';
 import {createGateway} from '../../shared/gateway.mjs';
@@ -53,16 +54,19 @@ const plugin=createPlugin({id:'fish.magpie',activate:async context=>{
  'knowledge.view':async()=>{
   const data=path.join(pluginContext.dataDirectory,'credentials','magpie-runtime','data'),{root}=vaultPaths(data);
   const initialized=await exists(path.join(root,importRecord));
-  return {root,initialized,...await readKnowledgeHint(pluginContext.storage),obsidian:await detectObsidian(),...(initialized?{imported:JSON.parse(await fs.readFile(path.join(root,importRecord),'utf8')).imported}:{})};
+  const prefs=await readMagpiePrefs(data);
+  return {root,initialized,obsidianEnabled:prefs.obsidianEnabled!==false,...await readKnowledgeHint(pluginContext.storage),obsidian:await detectObsidian(),...(initialized?{imported:JSON.parse(await fs.readFile(path.join(root,importRecord),'utf8')).imported}:{})};
  },
  'knowledge.dismiss':()=>dismissKnowledgeHint(pluginContext.storage),
  'knowledge.connect':async()=>{
-  const {root}=vaultPaths(path.join(pluginContext.dataDirectory,'credentials','magpie-runtime','data'));
+  const data=path.join(pluginContext.dataDirectory,'credentials','magpie-runtime','data'),{root}=vaultPaths(data);
+  if((await readMagpiePrefs(data)).obsidianEnabled===false)throw Error('Obsidian 知识库与记忆注入总控开关已关闭，请在 Magpie「资源库 › 记忆」中开启后再使用');
   if(!await exists(path.join(root,importRecord)))throw Error('请先启动 Magpie，完成知识库准备');
   return registerObsidianVault(root);
  },
  'knowledge.open':async()=>{
-  const {root}=vaultPaths(path.join(pluginContext.dataDirectory,'credentials','magpie-runtime','data'));
+  const data=path.join(pluginContext.dataDirectory,'credentials','magpie-runtime','data'),{root}=vaultPaths(data);
+  if((await readMagpiePrefs(data)).obsidianEnabled===false)throw Error('Obsidian 知识库与记忆注入总控开关已关闭，请在 Magpie「资源库 › 记忆」中开启后再使用');
   if(!await exists(path.join(root,importRecord)))throw Error('请先启动 Magpie，完成知识库准备');
   return openObsidianVault(root);
  },
