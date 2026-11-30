@@ -305,6 +305,7 @@ function buildDnsConfig({tunEnabled}){
 function buildSnifferConfig(){
  return {
   enable:true,
+  'force-dns-mapping':true,
   'parse-pure-ip':true,
   'override-destination':true,
   sniff:{
@@ -448,7 +449,12 @@ export function mergeSubscriptionYaml(rawYaml,hostConfig,{geo=false}={}){
 }
 export function kernelConfig({mixedPort,controllerPort,secret,subscriptions=[],dataDirectory,tun,geo=false}){
  const tunEnabled=tun?.enable===true;
- const value={'mixed-port':mixedPort,'external-controller':`127.0.0.1:${controllerPort}`,secret,'allow-lan':false,mode:'rule','log-level':'warning','unified-delay':true,'tcp-concurrent':true,'find-process-mode':'off',ipv6:false,profile:{'store-selected':true,'store-fake-ip':true}};
+ // 吸收 FlClash 经过生产验证的 mihomo 内核调优参数：
+ // - keep-alive-interval/idle 保持代理长连接不断链，减少弱网与 NAT 老化导致的反复 TLS 重握手；
+ // - global-client-fingerprint: chrome 降低 Cloudflare/CDN 对非标准 TLS 指纹的限速与重置；
+ // - geodata-loader: memconservative（有 geo 时）显著降低内存峰值与热重载停顿；
+ // - TUN 启用 mtu: 9000 + udp-timeout: 300 + 全量 IPv4/IPv6 内网绕过表，提升吞吐与 UDP/QUIC 稳定性。
+ const value={'mixed-port':mixedPort,'external-controller':`127.0.0.1:${controllerPort}`,secret,'allow-lan':false,mode:'rule','log-level':'warning','unified-delay':true,'tcp-concurrent':true,'keep-alive-interval':30,'keep-alive-idle':600,'global-client-fingerprint':'chrome','find-process-mode':'off',ipv6:false,profile:{'store-selected':true,'store-fake-ip':true}};
  const enabled=subscriptions.filter(s=>s.enabled!==false);
  if(enabled.length){
   value['proxy-providers']=Object.fromEntries(enabled.map(s=>[s.id,fileProvider(s.id,subscriptionPath(dataDirectory,s.id),{excludeFilter:DUMMY_NODE_FILTER})]));
@@ -501,6 +507,7 @@ export function kernelConfig({mixedPort,controllerPort,secret,subscriptions=[],d
     `MATCH,${FINAL}`
    ];
    value['geodata-mode']=true;
+   value['geodata-loader']='memconservative';
    // geo-auto-update 关掉（2.1.8）：geo 文件随包发布、启动时由 ensureGeoData 落到内核目录，
    // 不需要内核自己去 GitHub 下。开着它时，缓存判定过期会让内核在「启动」或「热重载」那一刻
    // 去下载 GeoSite/GeoIP——连不上的机器直接 Parse config error 退出，或把重载拖过超时。
@@ -532,8 +539,8 @@ export function kernelConfig({mixedPort,controllerPort,secret,subscriptions=[],d
  value.sniffer=buildSnifferConfig();
  if(tunEnabled){
   value.tun={enable:true,stack:['gvisor','mixed','system'].includes(tun.stack)?tun.stack:'gvisor',
-   mtu:1500,'strict-route':tun.strictRoute===true,'dns-hijack':['any:53','tcp://any:53'],'auto-route':true,'auto-detect-interface':true,
-   'route-exclude-address':['127.0.0.0/8','10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','255.255.255.255/32']};
+   mtu:9000,'udp-timeout':300,'strict-route':tun.strictRoute===true,'dns-hijack':['any:53','tcp://any:53'],'auto-route':true,'auto-detect-interface':true,
+   'route-exclude-address':['0.0.0.0/8','127.0.0.0/8','10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','255.255.255.255/32','fc00::/7','fe80::/10','ff00::/8']};
  }
  return value;
 }
@@ -780,38 +787,51 @@ export function createRuntime(context){
 
   const data=join(context.dataDirectory,'config');
   const kernelLog=createKernelLogWriter(join(context.dataDirectory,'tmp','mihomo.log'),c.secret);
-  kernelLog.write(`[fish-clash] start mihomo (process mode)\n`);
-  const child=spawn(c.kernel,['-d',data,'-f',runtimePath],{cwd:context.dataDirectory,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,SAFE_PATHS:join(context.dataDirectory,'credentials'),TMP:join(context.dataDirectory,'tmp'),TEMP:join(context.dataDirectory,'tmp')}});
-  child.stdout?.on('data',chunk=>kernelLog.write(chunk));
-  child.stderr?.on('data',chunk=>kernelLog.write(chunk));
-  child.stdout?.on('error',()=>{});
-  child.stderr?.on('error',()=>{});
-  let failure=null;child.on('error',()=>{failure=Error('mihomo 内核启动失败')});
-  const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve)});
-  const alive=()=>!failure&&child.exitCode===null&&child.signalCode===null;
-  let stopping;
-  function stop(){
-   return stopping??=(async()=>{
-    if(alive()){child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),1500);
-     try{await exited}finally{clearTimeout(timer)}}
-    await context.storage.write('tmp','mihomo-runtime.json','');
-   })();
+  const enabledSubs=(c.subscriptions??[]).filter(s=>s.enabled!==false);
+  const canFallbackBuiltin=c.profileMode!=='builtin'&&enabledSubs.length===1;
+  async function launchProcess(configFile,tag){
+   kernelLog.write(`[fish-clash] start mihomo (process mode${tag?`, ${tag}`:''})\n`);
+   const child=spawn(c.kernel,['-d',data,'-f',configFile],{cwd:context.dataDirectory,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,SAFE_PATHS:join(context.dataDirectory,'credentials'),TMP:join(context.dataDirectory,'tmp'),TEMP:join(context.dataDirectory,'tmp')}});
+   child.stdout?.on('data',chunk=>kernelLog.write(chunk));
+   child.stderr?.on('data',chunk=>kernelLog.write(chunk));
+   child.stdout?.on('error',()=>{});
+   child.stderr?.on('error',()=>{});
+   let failure=null;child.on('error',()=>{failure=Error('mihomo 内核启动失败')});
+   const exited=new Promise(resolve=>{child.once('exit',resolve);child.once('error',resolve)});
+   const alive=()=>!failure&&child.exitCode===null&&child.signalCode===null;
+   let stopping;
+   function stop(){
+    return stopping??=(async()=>{
+     if(alive()){child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),1500);
+      try{await exited}finally{clearTimeout(timer)}}
+     await context.storage.write('tmp','mihomo-runtime.json','');
+    })();
+   }
+   try{
+    if(!(await waitController(c)))throw failure||Error('未在时限内就绪，请检查订阅与端口');
+    // 内核没了就一定要把 TUN 收掉：虚拟网卡还在、内核已经不在，等于所有流量打进
+    // 一个死内核——用户看到的就是「偶发掉线、网络回环、整机没网」。
+    child.once('exit',()=>{
+     void proxy.restore(c.mixedPort).catch(()=>{});
+     void envProxy.restore(c.mixedPort).catch(()=>{});
+     void (async()=>{try{const info=await tun?.status();if(info?.enabled)await tun.disable()}catch{/* 服务未装或已停 */}})();
+    });
+    // C8：Dock/插件进程被强杀时，退出回调没机会跑。看门狗改成任务计划拉起的进程
+    // （独立于宿主的 Job 对象），它盯住本进程与租约，宿主消失就还代理 + 结束内核。
+    watchdogKernelPid=Number.isInteger(child.pid)?child.pid:0;watchdogPort=c.mixedPort;
+    armWatchdog();
+    return {alive,stop,pid:child.pid,mode:'process'};
+   }catch(error){await stop();throw error}
   }
   try{
-   if(!(await waitController(c)))throw failure||Error('未在时限内就绪，请检查订阅与端口');
-      // 内核没了就一定要把 TUN 收掉：虚拟网卡还在、内核已经不在，等于所有流量打进
-   // 一个死内核——用户看到的就是「偶发掉线、网络回环、整机没网」。
-   child.once('exit',()=>{
-    void proxy.restore(c.mixedPort).catch(()=>{});
-    void envProxy.restore(c.mixedPort).catch(()=>{});
-    void (async()=>{try{const info=await tun?.status();if(info?.enabled)await tun.disable()}catch{/* 服务未装或已停 */}})();
-   });
-   // C8：Dock/插件进程被强杀时，退出回调没机会跑。看门狗改成任务计划拉起的进程
-   // （独立于宿主的 Job 对象），它盯住本进程与租约，宿主消失就还代理 + 结束内核。
-   watchdogKernelPid=Number.isInteger(child.pid)?child.pid:0;watchdogPort=c.mixedPort;
-   armWatchdog();
-   return {alive,stop,pid:child.pid,mode:'process'};
-  }catch(error){await stop();throw error}
+   return await launchProcess(runtimePath,'');
+  }catch(primaryError){
+   if(!canFallbackBuiltin||c.signal?.aborted)throw primaryError;
+   // 订阅原生配置合并后若被内核拒载/提前退出，自动降级为内置配置再拉起一次，避免奇异机场 YAML 拖死启动。
+   kernelLog.write('[fish-clash] native subscription merge failed, falling back to builtin config\n');
+   const fallbackPath=await writeConfig({settings:{...c,profileMode:'builtin'},subscriptions:c.subscriptions??[],secret:c.secret,geo:geoReady});
+   return await launchProcess(fallbackPath,'builtin-fallback');
+  }
  }
  return {start,proxy,envProxy,tun,proxiedGet,writeConfig,swapConfig,recoverStaleOnce,configPath:()=>join(context.dataDirectory,'tmp',RUNTIME_CONFIG),
   // 插件重载后留下的内核不由本实例 spawn，只能按 pid 结束；processAlive 供 attach 判活。

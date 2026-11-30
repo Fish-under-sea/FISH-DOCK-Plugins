@@ -129,7 +129,9 @@ function cpuLabel() {
 export function createClash({context,runtime,request:injectedRequest,fetch:fetcher=globalThis.fetch,defaultKernel='',pluginVersion='',
   pidAlive=defaultPidAlive,pidStartedAt=defaultProcessStartedAt,attachCooldownMs=3000}) {
   let running=null,settings,loading,subscriptions=[],secret='',operation=null,closing=false,operationError='';
-  let startedAt=0,ipCache=null,lastLeaseRefresh=0;
+  let startedAt=0,ipCache=null,rulesCountCache=null,lastLeaseRefresh=0;
+  const RULES_CACHE_TTL_MS=15000;
+  const invalidateRulesCache=()=>{rulesCountCache=null};
   // 「内核在不在跑」不再只由内存里的 running 决定：插件进程重启后 running 会归零，
   // 但 mihomo 子进程还在，于是界面显示「内核已停止」而代理仍然有效（#14 现象 C/E）。
   // 这里补一份落盘运行态，并按 pid + secret 指纹 + 控制器 /version 三重确认后 attach。
@@ -469,7 +471,7 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
         }
       }
       if(serviceDead){
-        running=null;startedAt=0;kernelPid=null;attached=false;ipCache=null;lastLeaseRefresh=0;
+        running=null;startedAt=0;kernelPid=null;attached=false;ipCache=null;invalidateRulesCache();lastLeaseRefresh=0;
         state.running=false;state.uptimeMs=null;state.kernelPid=null;state.attached=false;
         await Promise.allSettled([
           clearRunState(),
@@ -486,11 +488,21 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
     if(!state.error&&attachError)state.error=attachError.message;
     if(attachError)state.errorCode=attachError.code;
     if(controller&&state.running)try{
-      // /rules 只用于概览卡片的规则数量；拿不到不影响主视图。
+      // /rules 只用于概览卡片的规则数量：15 秒内复用缓存，避免 1.2s 轮询反复搬运数千条规则 JSON。
+      const now=Date.now();
+      const useCachedRules=rulesCountCache!==null&&now-rulesCountCache.at<RULES_CACHE_TTL_MS;
       const [version,catalog,status,rules]=await Promise.all([
-        request('/version'),fetchProxiesCatalog(),request('/configs'),request('/rules').catch(()=>null)]);
+        request('/version'),fetchProxiesCatalog(),request('/configs'),
+        useCachedRules?Promise.resolve(null):request('/rules').catch(()=>null)]);
       state.version=version.version;state.mode=status.mode;
-      state.rulesCount=Array.isArray(rules?.rules)?rules.rules.length:null;
+      if(useCachedRules){
+        state.rulesCount=rulesCountCache.count;
+      }else if(Array.isArray(rules?.rules)){
+        rulesCountCache={at:now,count:rules.rules.length};
+        state.rulesCount=rules.rules.length;
+      }else{
+        state.rulesCount=rulesCountCache?.count??null;
+      }
       state.groups=Object.entries(catalog.proxies).filter(([name,p])=>isProxyGroup(name,p)).map(([name,p])=>({
         name,type:p.type??null,selected:p.now,nodes:p.all.map(name=>sourceNode(name,catalog.proxies))}));
     }catch(error){
@@ -597,6 +609,7 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
       // 2.1.8：热重载失败不再把「请重启内核」丢给用户——插件自己按新配置重启一次。
       await applySwitch(c,next,previous);
       // 换完配置立刻回读视图：代理组已经是新启用集的，页面才不会显示旧组树。
+      invalidateRulesCache();
       try{return await view()}catch{return view({controller:false})}
     });
   }
@@ -779,7 +792,7 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
       catch(error){await abandonStart();throw error}
       running=candidate;
       try{await request('/version')}catch{await abandonStart({candidate});throw coded('CONTROLLER_UNREACHABLE','内核控制器尚未就绪')}
-      startedAt=Date.now();ipCache=null;attached=false;attachError=null;attachTask=null;attachRetryAt=0;
+      startedAt=Date.now();ipCache=null;invalidateRulesCache();attached=false;attachError=null;attachTask=null;attachRetryAt=0;
       if((candidate.mode??(c.tun?.enable?'service':'process'))==='service')lastLeaseRefresh=Date.now();
       kernelPid=Number.isInteger(candidate.pid)?candidate.pid:null;
       // 运行态落盘是「下次能 attach」的唯一依据；写失败不该让已经起来的内核回滚。
@@ -1069,15 +1082,12 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
     }));
     return {node:leaf,sites};
   }
-  // 节点测速：对当前组的每个节点打一次控制器的 delay 接口，结果按节点名回给页面。
-  //
-  // 两条硬约束（2.1.8）：宿主给一次 RPC 只有 15 秒（plugin_rpc_timeout），控制器请求
-  // 自己也带 AbortSignal 超时。原先是「并发 6 + 每个节点 5 秒」，40 个节点就要 30 秒
-  // 以上——整次调用被宿主掐断，页面只剩「未识别错误」，插件还会被记成「响应超时」。
-  // 现在自己带预算：并发 8、单节点 2.5 秒、整段 9 秒封顶；来不及测的节点如实标成
-  // untested，而不是把整次调用拖死。
+  // 节点测速（吸收 FlClash 并发测速思路）：
+  // 1) 优先直打 mihomo 原生 /group/<name>/delay 批量并发测速接口（一次 HTTP 往返由 Go 内核并发测完）；
+  // 2) 未被批量端点覆盖的叶子节点再走高并发（24）受控 worker 池补齐，3s 单节点超时、11s 总预算封顶，
+  //    既快数倍又严格落在宿主 15s RPC 超时内。
   const delayUrl='https://www.gstatic.com/generate_204';
-  const TEST_CONCURRENCY=8,DELAY_TIMEOUT_MS=2500,TEST_BUDGET_MS=9000;
+  const TEST_CONCURRENCY=24,DELAY_TIMEOUT_MS=3000,TEST_BUDGET_MS=11000;
   async function nodeTest({group:groupName}={}) {
     if(!alive())throw serviceError('KERNEL_NOT_RUNNING');
     const [state,catalog]=await Promise.all([view(),fetchProxiesCatalog()]);
@@ -1085,21 +1095,40 @@ export function createClash({context,runtime,request:injectedRequest,fetch:fetch
     if(!target)throw serviceError('NODE_UNAVAILABLE');
     const names=target.nodes.filter(node=>node.type!=='group').slice(0,200).map(node=>node.name);
     const delays=[];
+    const done=new Set();
     const deadline=Date.now()+TEST_BUDGET_MS;
+    if(names.length){
+      try{
+        const query=`url=${encodeURIComponent(delayUrl)}&timeout=${DELAY_TIMEOUT_MS}`;
+        const batch=await request(`/group/${encodeURIComponent(target.name)}/delay?${query}`,{timeoutMs:Math.min(TEST_BUDGET_MS,DELAY_TIMEOUT_MS+2500)});
+        if(batch&&typeof batch==='object'&&!Array.isArray(batch)){
+          for(const name of names){
+            if(Object.hasOwn(batch,name)){
+              const raw=batch[name];
+              delays.push({name,delay:Number.isFinite(raw)&&raw>0?raw:null});
+              done.add(name);
+            }
+          }
+        }
+      }catch{/* 旧版控制器或单组不支持批量测速时，平滑回落并发单节点测速 */}
+    }
+    const remaining=names.filter(name=>!done.has(name));
     let cursor=0;
     const worker=async()=>{
       for(;;){
-        const index=cursor++;if(index>=names.length)return;
+        const index=cursor++;if(index>=remaining.length)return;
         if(Date.now()>deadline)return;
-        const name=names[index];
+        const name=remaining[index];
         try{
           const result=await testProxyDelay(name,{url:delayUrl,timeout:DELAY_TIMEOUT_MS,timeoutMs:DELAY_TIMEOUT_MS+500,...catalog});
           delays.push({name,delay:Number.isFinite(result?.delay)&&result.delay>0?result.delay:null});
-        }catch{delays.push({name,delay:null})}
+          done.add(name);
+        }catch{delays.push({name,delay:null});done.add(name)}
       }
     };
-    await Promise.all(Array.from({length:Math.min(TEST_CONCURRENCY,names.length)},worker));
-    const done=new Set(delays.map(row=>row.name));
+    if(remaining.length){
+      await Promise.all(Array.from({length:Math.min(TEST_CONCURRENCY,remaining.length)},worker));
+    }
     return {group:target.name,tested:delays.length,delays,budgetMs:TEST_BUDGET_MS,
       untested:names.filter(name=>!done.has(name)).length};
   }

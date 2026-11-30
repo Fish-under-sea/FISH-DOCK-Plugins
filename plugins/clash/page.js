@@ -778,7 +778,7 @@
     const blur=region.blur;
     style.setProperty(`--g-${id}-fill`,`${region.fill}%`);
     style.setProperty(`--g-${id}-blur`,`${blur}px`);
-    style.setProperty(`--g-${id}-filter`,blur>0?`blur(${blur}px) saturate(190%) brightness(1.06) contrast(1.03)`:'none');
+    style.setProperty(`--g-${id}-filter`,blur>0?`blur(${blur}px) saturate(130%)`:'none');
    }
   }
  }
@@ -980,7 +980,7 @@
     else if(key.endsWith('-fill'))style?.setProperty(`--g-${region}-fill`,`${v}%`);
     else{
      style?.setProperty(`--g-${region}-blur`,`${v}px`);
-     style?.setProperty(`--g-${region}-filter`,v>0?`blur(${v}px) saturate(190%) brightness(1.06) contrast(1.03)`:'none');
+     style?.setProperty(`--g-${region}-filter`,v>0?`blur(${v}px) saturate(130%)`:'none');
     }
     if(out)out.textContent=key.endsWith('-blur')?`${v}px`:`${v}%`;
    };

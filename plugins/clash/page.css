@@ -217,8 +217,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.5;curs
    滚动到底时 TUN 服务按钮行不再被压住。 */
 .save-bar{position:sticky;bottom:0;display:flex;justify-content:flex-end;padding:8px 0 4px;margin-top:8px;
  background:color-mix(in srgb,var(--layer-1) var(--g-main-fill,100%),transparent);
- -webkit-backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur,0px)) saturate(190%) brightness(1.06));
- backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur,0px)) saturate(190%) brightness(1.06));
+ -webkit-backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur,0px)) saturate(130%));
+ backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur,0px)) saturate(130%));
  border-top:1px solid var(--line-hair)}
 .pane.settings .save-bar{position:static}
 
@@ -375,8 +375,8 @@ input[type=color].fc-input::-webkit-color-swatch,input[type=color].fc-input::-mo
  .listbox,.snackbar{
   position:relative;
   background:color-mix(in srgb,var(--layer-1) var(--g-main-fill),transparent);
-  -webkit-backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur)) saturate(190%) brightness(1.06) contrast(1.03));
-  backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur)) saturate(190%) brightness(1.06) contrast(1.03));
+  -webkit-backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur)) saturate(130%));
+  backdrop-filter:var(--g-main-filter,blur(var(--g-main-blur)) saturate(130%));
   border-color:transparent;
   box-shadow:
    inset 0 1px 0 var(--lg-inset-top),
@@ -385,8 +385,8 @@ input[type=color].fc-input::-webkit-color-swatch,input[type=color].fc-input::-mo
  }
  .listbox,.snackbar{
   background:color-mix(in srgb,var(--layer-1) var(--g-overlay-fill),transparent);
-  -webkit-backdrop-filter:var(--g-overlay-filter,blur(var(--g-overlay-blur)) saturate(190%) brightness(1.06) contrast(1.03));
-  backdrop-filter:var(--g-overlay-filter,blur(var(--g-overlay-blur)) saturate(190%) brightness(1.06) contrast(1.03));
+  -webkit-backdrop-filter:var(--g-overlay-filter,blur(var(--g-overlay-blur)) saturate(130%));
+  backdrop-filter:var(--g-overlay-filter,blur(var(--g-overlay-blur)) saturate(130%));
  }
  .card::before,.subscription::before,.tun-box::before,.empty-card::before,
  .confirm-bar::before,.banner::before,.look-card::before,.listbox::before,.snackbar::before{
@@ -411,8 +411,8 @@ input[type=color].fc-input::-webkit-color-swatch,input[type=color].fc-input::-mo
  .segmented,button:not(.segmented button),input:not([type=checkbox]):not([type=range]):not([type=color]):not(.lb-filter),select,textarea,.combo-trigger{
   position:relative;
   background:color-mix(in srgb,var(--layer-1) var(--g-control-fill),transparent);
-  -webkit-backdrop-filter:var(--g-control-filter,blur(var(--g-control-blur)) saturate(190%) brightness(1.06));
-  backdrop-filter:var(--g-control-filter,blur(var(--g-control-blur)) saturate(190%) brightness(1.06));
+  -webkit-backdrop-filter:var(--g-control-filter,blur(var(--g-control-blur)) saturate(130%));
+  backdrop-filter:var(--g-control-filter,blur(var(--g-control-blur)) saturate(130%));
   border-color:var(--lg-control-line);
   box-shadow:inset 0 1px 0 var(--lg-rim-mid), inset 0 -1px 0 var(--lg-inset-base);
  }

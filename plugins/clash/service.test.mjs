@@ -1101,3 +1101,50 @@ test('select/mode 自动清理旧连接；TUN 服务 unknown 或控制器存活�
  fs.runtime.tun.status = async () => ({ installed: true, enabled: true, state: 'stopped' });
  assert.equal((await fs.service.view()).running, true, '控制器可达时不得误判服务已死');
 });
+
+test('FlClash 调优：nodeTest 优先走 /group/<name>/delay 批量测速，view() 轮询复用 /rules 计数缓存', async () => {
+ let rulesHits = 0, groupBatchHits = 0, singleHits = 0;
+ const req = async (path) => {
+  if (path === '/version') return { version: '1.19.34' };
+  if (path === '/configs') return { mode: 'rule' };
+  if (path === '/rules') { rulesHits++; return { rules: [{ type: 'MATCH', payload: '', proxy: 'DIRECT' }, { type: 'GEOIP', payload: 'CN', proxy: 'DIRECT' }] }; }
+  if (path === '/proxies') {
+   return {
+    proxies: {
+     GLOBAL: { type: 'Selector', now: 'Proxy', all: ['Proxy', 'DIRECT'] },
+     Proxy: { type: 'Selector', now: 'HK-01', all: ['HK-01', 'JP-02', 'US-03'] },
+     'HK-01': { type: 'Shadowsocks', history: [] },
+     'JP-02': { type: 'Shadowsocks', history: [] },
+     'US-03': { type: 'Shadowsocks', history: [] },
+    },
+   };
+  }
+  if (path === '/providers/proxies') return { providers: {} };
+  if (path.startsWith('/group/Proxy/delay?')) {
+   groupBatchHits++;
+   return { 'HK-01': 42, 'JP-02': 88 }; // US-03 未返回，回落单节点补测
+  }
+  if (path.startsWith('/proxies/US-03/delay?')) {
+   singleHits++;
+   return { delay: 165 };
+  }
+  return {};
+ };
+ const f = fixture(new Map(), { request: req });
+ await f.service.save(kernel);
+ await f.service.start();
+ const v1 = await f.service.view();
+ const v2 = await f.service.view();
+ assert.equal(v1.rulesCount, 2);
+ assert.equal(v2.rulesCount, 2);
+ assert.equal(rulesHits, 1, '连续轮询 view() 应命中 /rules 计数缓存，避免反复拉全量规则');
+ const tested = await f.service.nodeTest({ group: 'Proxy' });
+ assert.equal(groupBatchHits, 1, '应优先调用 mihomo 原生 /group/<name>/delay 批量测速');
+ assert.equal(singleHits, 1, '未被批量端点覆盖的节点平滑回落单节点并发补齐');
+ assert.equal(tested.tested, 3);
+ assert.equal(tested.untested, 0);
+ assert.equal(tested.delays.find((d) => d.name === 'HK-01')?.delay, 42);
+ assert.equal(tested.delays.find((d) => d.name === 'JP-02')?.delay, 88);
+ assert.equal(tested.delays.find((d) => d.name === 'US-03')?.delay, 165);
+ await f.service.stop();
+});

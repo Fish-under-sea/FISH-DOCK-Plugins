@@ -118,7 +118,9 @@ test('通用高性能配置：对标 Clash Verge 轻快 DNS/Sniffer、关闭 str
  assert.equal(off['find-process-mode'],'off');
  assert.equal(off['tcp-concurrent'],true);
  assert.equal(off['unified-delay'],true);
- assert.equal(off['keep-alive-idle'],undefined,'不再硬编码 15s keep-alive-idle，交给 mihomo 默认 TCP 保活');
+ assert.equal(off['keep-alive-interval'],30,'吸收 FlClash TCP 长连接保活周期 30s');
+ assert.equal(off['keep-alive-idle'],600,'吸收 FlClash 600s 空闲保活窗口，避免 15s 过短断链');
+ assert.equal(off['global-client-fingerprint'],'chrome','吸收 FlClash 全局 chrome TLS 指纹');
  assert.deepEqual(off.profile,{'store-selected':true,'store-fake-ip':true});
  assert.equal(off.dns.enable,true);
  assert.equal(off.dns['enhanced-mode'],undefined,'普通代理模式禁止开启 fake-ip，以免污染系统真实解析');
@@ -127,14 +129,20 @@ test('通用高性能配置：对标 Clash Verge 轻快 DNS/Sniffer、关闭 str
  assert.ok(off.dns['default-nameserver']?.length>0);
  assert.ok(off.dns['proxy-server-nameserver']?.some(s=>s.startsWith('https://')));
  assert.equal(off.sniffer.enable,true);
+ assert.equal(off.sniffer['force-dns-mapping'],true,'吸收 FlClash sniffer force-dns-mapping');
  assert.equal(off.sniffer['override-destination'],true);
+ const withGeo=kernelConfig({...base2,geo:true,subscriptions:[{id:'sub-00000000-0000-0000-0000-000000000001',enabled:true}]});
+ assert.equal(withGeo['geodata-loader'],'memconservative','启用 geodata 时使用 FlClash 省内存加载器');
  const on=kernelConfig({...base2,tun:{enable:true,stack:'gvisor'}});
  assert.equal(on.ipv6,false);
  assert.equal(on.tun.enable,true);assert.equal(on.tun.stack,'gvisor');
- assert.equal(on.tun.mtu,1500);
+ assert.equal(on.tun.mtu,9000,'吸收 FlClash TUN MTU 9000 高吞吐配置');
+ assert.equal(on.tun['udp-timeout'],300,'吸收 FlClash TUN UDP 300s 会话超时');
  assert.equal(on.tun['strict-route'],false,'TUN 默认关闭 strict-route，与 Clash Verge 一致');
  assert.deepEqual(on.tun['dns-hijack'],['any:53','tcp://any:53']);assert.equal(on.tun['auto-route'],true);
- assert.ok(on.tun['route-exclude-address'].includes('192.168.0.0/16'));
+ for(const cidr of ['0.0.0.0/8','192.168.0.0/16','fc00::/7','fe80::/10','ff00::/8']){
+  assert.ok(on.tun['route-exclude-address'].includes(cidr),`route-exclude-address 含 ${cidr}`);
+ }
  assert.equal(on.dns.enable,true);assert.equal(on.dns['enhanced-mode'],'fake-ip');
  assert.equal(on.dns['respect-rules'],false);
  assert.deepEqual(on.dns.fallback,[]);
@@ -532,8 +540,9 @@ test('TUN 服务启动失败或停机收尾仍会禁用 job 并恢复系统代�
  const dir=await mkdtemp(join(tmpdir(),'clash-tun-cleanup-'));
  const dummyKernel=join(dir,'mihomo.exe');
  await writeFile(dummyKernel,'dummy','utf8');
+ const fakeMixedPort=49998;
  const fakeControllerPort=49999;
- let sysProxy={ProxyEnable:1,ProxyServer:'127.0.0.1:7890',ProxyOverride:null};
+ let sysProxy={ProxyEnable:1,ProxyServer:`127.0.0.1:${fakeMixedPort}`,ProxyOverride:null};
  let disableCalls=0;
  let enableCalls=0;
  let restoredCalls=0;
@@ -556,8 +565,8 @@ test('TUN 服务启动失败或停机收尾仍会禁用 job 并恢复系统代�
   }
  });
  await assert.rejects(
-  ()=>rt.start({kernel:dummyKernel,mixedPort:7890,controllerPort:fakeControllerPort,secret:'s',tun:{enable:true,stack:'mixed'},proxy:{bypass:[],system:false},subscriptions:[{id:'sub-00000000-0000-0000-0000-000000000001',enabled:true,content:'proxies: []\n'}]},{signal:AbortSignal.timeout(100)}),
-  err=>err?.code==='TUN_READY_TIMEOUT'||/abort/i.test(err?.name||err?.message||'')
+  ()=>rt.start({kernel:dummyKernel,mixedPort:fakeMixedPort,controllerPort:fakeControllerPort,secret:'s',tun:{enable:true,stack:'mixed'},proxy:{bypass:[],system:false},subscriptions:[],signal:AbortSignal.timeout(300)}),
+  err=>err?.code==='TUN_READY_TIMEOUT'||/abort|timeout/i.test(`${err?.name||''} ${err?.message||''}`)
  );
  assert.equal(enableCalls,1,'应尝试拉起 TUN');
  assert.equal(sysProxy.ProxyEnable,0,'切入 TUN 启动前应清掉指向本机的残留系统代理');
