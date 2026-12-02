@@ -4,9 +4,9 @@
   "baseTag": "v0.1.5173",
   "baseSha": "9fece1885b36370fd3bb44d305dc242dc2dcd1b8",
   "fetchedAt": "2026-11-30T15:33:16.2259394+08:00",
-  "patch": "magpie-v0.1.5173+fish.52.patch",
-  "versionTag": "v0.1.5173+fish.52",
-  "fileVersion": "0.1.5173.52",
+  "patch": "magpie-v0.1.5173+fish.53.patch",
+  "versionTag": "v0.1.5173+fish.53",
+  "fileVersion": "0.1.5173.53",
   "product": "magpie fish",
   "result": "clean",
   "counts": {
