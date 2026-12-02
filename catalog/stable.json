@@ -47,12 +47,12 @@
         "FISH",
         "Jassdingk"
       ],
-      "version": "2.5.3",
+      "version": "2.5.4",
       "hostApi": 1,
       "platform": "windows-x86_64",
-      "url": "https://github.com/Fish-under-sea/FISH-DOCK-Plugins/releases/download/v2.5.3/magpie.fish-plugin",
-      "sha256": "3f69d9cc75e0daac75ca6d0574e77d6ac81418946994055ee7e4ac716c98aac4",
-      "bytes": 56552104,
+      "url": "https://github.com/Fish-under-sea/FISH-DOCK-Plugins/releases/download/v2.5.4/magpie.fish-plugin",
+      "sha256": "c1949fbbc34a8b28b0909e81d281e4e8c63a11f339a2e16b43843e7bf392cec7",
+      "bytes": 57049176,
       "dependencies": [
         "FISH Dock >=2.3.4",
         "Node.js 24（宿主提供）"
